@@ -46,3 +46,9 @@ def predict(model: Pipeline, values: list[float]) -> int:
     label = int(model.predict(sample)[0])
     logger.info("Prediction made: label=%d", label)
     return label
+
+
+def predict_from_features(model: Pipeline, features: dict[str, float]) -> int:
+    """Predict from named features, ordered as they were during training."""
+    values = [features[name] for name in model.feature_names_in_]
+    return predict(model, values)
