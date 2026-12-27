@@ -1,5 +1,6 @@
 """Save/load the fitted pipeline and run predictions."""
 
+import json
 from pathlib import Path
 
 import joblib
@@ -23,6 +24,13 @@ def save_model(model: Pipeline, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(model, path)
     logger.info("Model saved to %s", path)
+
+
+def save_feature_names(names: list[str], model_path: Path) -> None:
+    """Record the selected features, in order, next to the model."""
+    path = model_path.with_name("selected_features.json")
+    path.write_text(json.dumps(names, indent=2) + "\n", encoding="utf-8")
+    logger.info("Feature list saved to %s", path)
 
 
 def load_model(path: Path) -> Pipeline:

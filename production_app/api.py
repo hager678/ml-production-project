@@ -27,7 +27,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.model = None
     app.state.class_names = get_class_names()
     try:
-        app.state.model = load_model(settings.model_path)
+        model = load_model(settings.model_path)
+        expected = [f.alias for f in PredictionRequest.model_fields.values()]
+        if list(model.feature_names_in_) != expected:
+            raise ValueError("Model features do not match the API schema")
+        app.state.model = model
     except Exception:
         # The API still starts so that /health can report the problem.
         logger.exception("Could not load the model")
