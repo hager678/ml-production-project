@@ -2,6 +2,182 @@ ML Production Project
 
 # ML Production Project
 
+Breast cancer classification built as one end-to-end application: notebook, modular Python package, FastAPI service, Streamlit UI, Docker image and tests.
+
+> Educational project only. Predictions are not medical advice.
+
+## Project evolution
+
+
+| Task | Added                                                                               |
+| ---- | ----------------------------------------------------------------------------------- |
+| 01   | Exploration notebook, modular code, CLI training and prediction, code-quality tools |
+| 02   | FastAPI`/health`and`/predict`with Pydantic validation                               |
+| 03   | Feature selection (30 to 15), Streamlit UI, Docker, pytest                          |
+
+**Dataset:** Breast Cancer Wisconsin (Diagnostic) from scikit-learn, 569 samples, classes `0 = malignant`, `1 = benign`.
+**Final model:**`StandardScaler` + `LogisticRegression` on 15 features.
+
+```
+Streamlit -> HTTP/JSON -> FastAPI + Pydantic -> saved pipeline -> JSON -> Streamlit
+```
+
+## Feature selection
+
+
+| Family   | How it works                                             | Example                        | Strength                     | Limitation                                       |
+| -------- | -------------------------------------------------------- | ------------------------------ | ---------------------------- | ------------------------------------------------ |
+| Filter   | Scores features with statistics, without the final model | ANOVA F-test with`SelectKBest` | Fast                         | Ignores how features work together               |
+| Wrapper  | Evaluates subsets using model performance                | RFE                            | Fits the subset to the model | Slower, can overfit on small data                |
+| Embedded | Selects while the model is being fitted                  | L1 regularisation              | Efficient                    | Depends on the model and regularisation strength |
+
+**Chosen method: RFE (wrapper)** with Logistic Regression. It uses the same algorithm as the final model and lets the number of features be set directly.
+
+**No leakage:** the data is split first, and the selector is fitted on the training set only. The number of features was compared with 5-fold cross-validation on the training set:
+
+
+| Features | CV F1  |
+| -------- | ------ |
+| 5        | 0.9773 |
+| 8        | 0.9757 |
+| 10       | 0.9741 |
+| 15       | 0.9843 |
+| 30       | 0.9843 |
+
+**Test set (114 samples):**
+
+
+| Metric    | Baseline (30) | Selected (15) |
+| --------- | ------------- | ------------- |
+| Accuracy  | 0.9825        | 0.9737        |
+| Precision | 0.9861        | 0.9859        |
+| Recall    | 0.9861        | 0.9722        |
+| F1        | 0.9861        | 0.9790        |
+
+The smaller model needs half the inputs and misclassifies one more test sample.
+
+Selected features, in order: `mean radius`, `mean texture`, `mean area`, `mean concave points`, `radius error`, `area error`, `compactness error`, `worst radius`, `worst texture`, `worst perimeter`, `worst area`, `worst smoothness`, `worst concavity`, `worst concave points`, `worst symmetry`.
+
+## Setup
+
+Requires Git and [uv](https://docs.astral.sh/uv/). Docker Desktop is needed for the container.
+
+```bash
+git clone https://github.com/hager678/ml-production-project.git
+cd ml-production-project
+uv sync
+cp .env.example .env    # PowerShell: Copy-Item .env.example .env
+```
+
+
+| Variable       | Meaning                       | Default                             |
+| -------------- | ----------------------------- | ----------------------------------- |
+| `ENVIRONMENT`  | Environment name              | `development`                       |
+| `MODEL_PATH`   | Model artifact location       | `models/breast_cancer_model.joblib` |
+| `LOG_LEVEL`    | Logging level                 | `INFO`                              |
+| `TEST_SIZE`    | Test fraction                 | `0.2`                               |
+| `RANDOM_STATE` | Random seed                   | `42`                                |
+| `API_URL`      | API address used by Streamlit | `http://127.0.0.1:8000`             |
+
+## Run locally
+
+```bash
+uv run python run.py train      # baseline, selection, retraining, save
+uv run python run.py predict    # predict with the saved model
+uv run uvicorn production_app.api:app
+uv run streamlit run streamlit_app.py   # in a second terminal
+```
+
+Training saves the pipeline and `selected_features.json` in `models/`. Swagger UI is at http://127.0.0.1:8000/docs and Streamlit at http://localhost:8501. Press `Ctrl+C` to stop.
+
+## Run with Docker
+
+The image trains the model during the build, so no local artifact is needed.
+
+```bash
+docker build -t breast-cancer-api .
+docker run -d --name cancer-api -p 8000:8000 breast-cancer-api
+curl http://127.0.0.1:8000/health
+docker stop cancer-api
+docker rm cancer-api
+```
+
+On PowerShell use `curl.exe`. Streamlit runs locally and calls the container.
+
+## API contract
+
+**GET /health** returns `200` with `{"status": "healthy", "model_loaded": true}`, or `503` if the model cannot be loaded.
+
+**POST /predict** takes all 15 selected features. Values must be finite numbers and `>= 0` (radius, area and perimeter means or worst values `> 0`). Extra fields are rejected.
+
+```json
+{
+  "mean radius": 17.99,
+  "mean texture": 10.38,
+  "mean area": 1001.0,
+  "mean concave points": 0.1471,
+  "radius error": 1.095,
+  "area error": 153.4,
+  "compactness error": 0.04904,
+  "worst radius": 25.38,
+  "worst texture": 17.33,
+  "worst perimeter": 184.6,
+  "worst area": 2019.0,
+  "worst smoothness": 0.1622,
+  "worst concavity": 0.7119,
+  "worst concave points": 0.2654,
+  "worst symmetry": 0.4601
+}
+```
+
+Response:
+
+```json
+{"predicted_class": 0, "class_label": "malignant"}
+```
+
+
+| Status | When                                                        |
+| ------ | ----------------------------------------------------------- |
+| `422`  | Missing, extra or invalid field, or malformed JSON          |
+| `503`  | Model not available                                         |
+| `500`  | Unexpected prediction failure (details only in server logs) |
+
+## Tests and code quality
+
+```bash
+uv run pytest -v
+uv run ruff check .
+uv run black --check .
+uv run pre-commit run --all-files
+```
+
+The tests train a temporary model, so they work on a clean clone.
+
+## Structure
+
+```
+notebooks/01_exploration.ipynb
+production_app/   config, logging, data, preprocessing, feature_selection,
+                  training, evaluation, model_service, main, schemas, api
+tests/            conftest.py, test_model.py, test_api.py
+streamlit_app.py  HTTP client UI
+Dockerfile        API image
+run.py            CLI: train / predict
+```
+
+## Limitations
+
+The dataset is small and results come from a single test split. The model has not been clinically validated.
+
+## Troubleshooting
+
+* `503` or connection error: train the model, then restart the API.
+* Port 8000 in use: stop the local server or the container.
+* Docker cannot connect: start Docker Desktop and wait for the engine.
+
+# ML Production Project
+
 A breast cancer classifier built in two stages: first explored in a notebook, then refactored into a clean, reproducible Python application.
 
 ## Project goal
@@ -292,9 +468,11 @@ https://github.com/hager678/ml-production-project.gitgit clone <your-repository-
 cd ml-production-project
 
 # Create the virtual environment and install exact locked dependencies
+
 uv sync
 
 # Create your local settings file
+
 cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
 
 ### Configuration
